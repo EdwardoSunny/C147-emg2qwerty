@@ -94,6 +94,17 @@ python -m emg2qwerty.train \
   trainer.accelerator=gpu trainer.devices=1
 ```
 
+Conformer + beam-search LM decoder (recommended research baseline):
+
+```shell
+python -m emg2qwerty.train \
+  user="single_user" \
+  model=conformer_ctc \
+  transforms=conformer_log_spectrogram \
+  decoder=ctc_beam \
+  trainer.accelerator=gpu trainer.devices=1
+```
+
 If you are using a Slurm cluster, include "cluster=slurm" override in the argument list of above commands to pick up `config/cluster/slurm.yaml`. This overrides the Hydra Launcher to use [Submitit plugin](https://hydra.cc/docs/plugins/submitit_launcher). Refer to Hydra documentation for the list of available launcher plugins if you are not using a Slurm cluster.
 
 ## Testing

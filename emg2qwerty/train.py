@@ -22,6 +22,10 @@ from emg2qwerty.transforms import Transform
 
 log = logging.getLogger(__name__)
 
+# PyTorch >=2.6 defaults torch.load(..., weights_only=True), which breaks
+# loading older Lightning checkpoints used by this project.
+os.environ.setdefault("TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD", "1")
+
 
 @hydra.main(version_base=None, config_path="../config", config_name="base")
 def main(config: DictConfig):
@@ -90,10 +94,21 @@ def main(config: DictConfig):
     callback_configs = config.get("callbacks", [])
     callbacks = [instantiate(cfg) for cfg in callback_configs]
 
+    # Instantiate loggers
+    logger_configs = config.get("loggers", None)
+    loggers: Any = True
+    if logger_configs is not None:
+        if isinstance(logger_configs, DictConfig):
+            logger_configs = [logger_configs]
+        loggers = [instantiate(cfg) for cfg in logger_configs]
+        if len(loggers) == 1:
+            loggers = loggers[0]
+
     # Initialize trainer
     trainer = pl.Trainer(
         **config.trainer,
         callbacks=callbacks,
+        logger=loggers,
     )
 
     if config.train:
@@ -106,10 +121,13 @@ def main(config: DictConfig):
         # Train
         trainer.fit(module, datamodule, ckpt_path=resume_from_checkpoint)
 
-        # Load best checkpoint
-        module = module.load_from_checkpoint(
-            trainer.checkpoint_callback.best_model_path
-        )
+        # Load best checkpoint if available. In fast_dev_run mode, checkpointing
+        # can be disabled and best_model_path is empty.
+        best_model_path = trainer.checkpoint_callback.best_model_path
+        if best_model_path:
+            module = module.load_from_checkpoint(best_model_path)
+        else:
+            log.info("No best checkpoint found; continuing with in-memory model.")
 
     # Validate and test on the best checkpoint (if training), or on the
     # loaded `config.checkpoint` (otherwise)

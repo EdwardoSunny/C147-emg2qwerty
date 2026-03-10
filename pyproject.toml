@@ -1,0 +1,7 @@
+[project]
+name = "emg2qwerty"
+version = "0.1.0"
+description = "Add your description here"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = []

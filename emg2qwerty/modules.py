@@ -265,9 +265,9 @@ class TDSConvEncoder(nn.Module):
         assert len(block_channels) > 0
         tds_conv_blocks: list[nn.Module] = []
         for channels in block_channels:
-            assert (
-                num_features % channels == 0
-            ), "block_channels must evenly divide num_features"
+            assert num_features % channels == 0, (
+                "block_channels must evenly divide num_features"
+            )
             tds_conv_blocks.extend(
                 [
                     TDSConv2dBlock(channels, num_features // channels, kernel_width),
@@ -278,3 +278,254 @@ class TDSConvEncoder(nn.Module):
 
     def forward(self, inputs: torch.Tensor) -> torch.Tensor:
         return self.tds_conv_blocks(inputs)  # (T, N, num_features)
+
+
+class ConvSubsampler1d(nn.Module):
+    """1D convolutional frontend that downsamples temporal resolution.
+
+    Input shape: (T, N, in_features)
+    Output shape: (T_out, N, out_features)
+    """
+
+    def __init__(
+        self,
+        in_features: int,
+        out_features: int,
+        kernel_sizes: Sequence[int] = (5, 5),
+        strides: Sequence[int] = (2, 2),
+    ) -> None:
+        super().__init__()
+        assert len(kernel_sizes) == len(strides)
+        assert len(kernel_sizes) > 0
+
+        self.kernel_sizes = tuple(kernel_sizes)
+        self.strides = tuple(strides)
+
+        conv_layers: list[nn.Module] = []
+        norm_layers: list[nn.Module] = []
+        c_in = in_features
+        for kernel_size, stride in zip(self.kernel_sizes, self.strides):
+            conv_layers.append(
+                nn.Conv1d(
+                    in_channels=c_in,
+                    out_channels=out_features,
+                    kernel_size=kernel_size,
+                    stride=stride,
+                    padding=kernel_size // 2,
+                )
+            )
+            norm_layers.append(nn.BatchNorm1d(out_features))
+            c_in = out_features
+
+        self.conv_layers = nn.ModuleList(conv_layers)
+        self.norm_layers = nn.ModuleList(norm_layers)
+        self.activation = nn.SiLU()
+
+    @staticmethod
+    def _conv1d_out_length(
+        lengths: torch.Tensor, kernel_size: int, stride: int
+    ) -> torch.Tensor:
+        padding = kernel_size // 2
+        return ((lengths + 2 * padding - (kernel_size - 1) - 1) // stride) + 1
+
+    def output_lengths(self, input_lengths: torch.Tensor) -> torch.Tensor:
+        lengths = input_lengths.clone()
+        for kernel_size, stride in zip(self.kernel_sizes, self.strides):
+            lengths = self._conv1d_out_length(lengths, kernel_size, stride)
+        return lengths
+
+    def forward(
+        self,
+        inputs: torch.Tensor,
+        input_lengths: torch.Tensor,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        # (T, N, F) -> (N, F, T)
+        x = inputs.permute(1, 2, 0)
+
+        for conv, norm in zip(self.conv_layers, self.norm_layers):
+            x = conv(x)
+            x = norm(x)
+            x = self.activation(x)
+
+        # (N, F_out, T_out) -> (T_out, N, F_out)
+        x = x.permute(2, 0, 1)
+        output_lengths = self.output_lengths(input_lengths)
+        return x, output_lengths
+
+
+class ConformerFeedForward(nn.Module):
+    def __init__(
+        self,
+        d_model: int,
+        expansion_factor: int = 4,
+        dropout: float = 0.1,
+    ) -> None:
+        super().__init__()
+        hidden_dim = d_model * expansion_factor
+        self.net = nn.Sequential(
+            nn.LayerNorm(d_model),
+            nn.Linear(d_model, hidden_dim),
+            nn.SiLU(),
+            nn.Dropout(dropout),
+            nn.Linear(hidden_dim, d_model),
+            nn.Dropout(dropout),
+        )
+
+    def forward(self, inputs: torch.Tensor) -> torch.Tensor:
+        return self.net(inputs)
+
+
+class ConformerConvModule(nn.Module):
+    def __init__(
+        self,
+        d_model: int,
+        kernel_size: int = 31,
+        dropout: float = 0.1,
+    ) -> None:
+        super().__init__()
+        self.layer_norm = nn.LayerNorm(d_model)
+        self.pointwise_conv1 = nn.Linear(d_model, 2 * d_model)
+        self.glu = nn.GLU(dim=-1)
+        self.depthwise_conv = nn.Conv1d(
+            in_channels=d_model,
+            out_channels=d_model,
+            kernel_size=kernel_size,
+            padding=kernel_size // 2,
+            groups=d_model,
+        )
+        self.batch_norm = nn.BatchNorm1d(d_model)
+        self.activation = nn.SiLU()
+        self.pointwise_conv2 = nn.Linear(d_model, d_model)
+        self.dropout = nn.Dropout(dropout)
+
+    def forward(self, inputs: torch.Tensor) -> torch.Tensor:
+        # (T, N, D) -> (N, T, D)
+        x = inputs.transpose(0, 1)
+        x = self.layer_norm(x)
+        x = self.pointwise_conv1(x)
+        x = self.glu(x)
+
+        # (N, T, D) -> (N, D, T) for depthwise conv
+        x = x.transpose(1, 2)
+        x = self.depthwise_conv(x)
+        x = self.batch_norm(x)
+        x = self.activation(x)
+
+        # (N, D, T) -> (N, T, D)
+        x = x.transpose(1, 2)
+        x = self.pointwise_conv2(x)
+        x = self.dropout(x)
+        return x.transpose(0, 1)
+
+
+class ConformerBlock(nn.Module):
+    """Conformer block with Macaron FFN + MHSA + depthwise conv + FFN."""
+
+    def __init__(
+        self,
+        d_model: int,
+        num_heads: int,
+        feedforward_expansion: int = 4,
+        conv_kernel_size: int = 31,
+        dropout: float = 0.1,
+    ) -> None:
+        super().__init__()
+        self.ffn1 = ConformerFeedForward(
+            d_model=d_model,
+            expansion_factor=feedforward_expansion,
+            dropout=dropout,
+        )
+        self.attn_layer_norm = nn.LayerNorm(d_model)
+        self.self_attn = nn.MultiheadAttention(
+            embed_dim=d_model,
+            num_heads=num_heads,
+            dropout=dropout,
+            batch_first=False,
+        )
+        self.attn_dropout = nn.Dropout(dropout)
+        self.conv_module = ConformerConvModule(
+            d_model=d_model,
+            kernel_size=conv_kernel_size,
+            dropout=dropout,
+        )
+        self.ffn2 = ConformerFeedForward(
+            d_model=d_model,
+            expansion_factor=feedforward_expansion,
+            dropout=dropout,
+        )
+        self.final_layer_norm = nn.LayerNorm(d_model)
+
+    def forward(
+        self,
+        inputs: torch.Tensor,
+        key_padding_mask: torch.Tensor | None = None,
+    ) -> torch.Tensor:
+        x = inputs
+        x = x + 0.5 * self.ffn1(x)
+
+        attn_in = self.attn_layer_norm(x)
+        attn_out, _ = self.self_attn(
+            attn_in,
+            attn_in,
+            attn_in,
+            key_padding_mask=key_padding_mask,
+            need_weights=False,
+        )
+        x = x + self.attn_dropout(attn_out)
+
+        x = x + self.conv_module(x)
+        x = x + 0.5 * self.ffn2(x)
+        return self.final_layer_norm(x)
+
+
+class ConformerEncoder(nn.Module):
+    def __init__(
+        self,
+        in_features: int,
+        encoder_dim: int,
+        num_layers: int,
+        num_heads: int,
+        feedforward_expansion: int = 4,
+        conv_kernel_size: int = 31,
+        conv_subsample_kernel_sizes: Sequence[int] = (5, 5),
+        conv_subsample_strides: Sequence[int] = (2, 2),
+        dropout: float = 0.1,
+    ) -> None:
+        super().__init__()
+        self.subsampler = ConvSubsampler1d(
+            in_features=in_features,
+            out_features=encoder_dim,
+            kernel_sizes=conv_subsample_kernel_sizes,
+            strides=conv_subsample_strides,
+        )
+        self.blocks = nn.ModuleList(
+            [
+                ConformerBlock(
+                    d_model=encoder_dim,
+                    num_heads=num_heads,
+                    feedforward_expansion=feedforward_expansion,
+                    conv_kernel_size=conv_kernel_size,
+                    dropout=dropout,
+                )
+                for _ in range(num_layers)
+            ]
+        )
+
+    @staticmethod
+    def _padding_mask(lengths: torch.Tensor, max_len: int) -> torch.Tensor:
+        # True values are masked (padding positions)
+        arange = torch.arange(max_len, device=lengths.device).unsqueeze(0)
+        return arange >= lengths.unsqueeze(1)
+
+    def forward(
+        self,
+        inputs: torch.Tensor,
+        input_lengths: torch.Tensor,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        x, lengths = self.subsampler(inputs, input_lengths)
+        padding_mask = self._padding_mask(lengths, x.shape[0])
+
+        for block in self.blocks:
+            x = block(x, key_padding_mask=padding_mask)
+
+        return x, lengths

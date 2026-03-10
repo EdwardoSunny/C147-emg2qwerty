@@ -5,6 +5,7 @@ defaults:
   - optimizer: adam
   - lr_scheduler: linear_warmup_cosine_annealing
   - decoder: ctc_greedy
+  - logger: tensorboard
   - cluster: local
   - _self_
 

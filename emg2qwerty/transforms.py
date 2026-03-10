@@ -155,6 +155,71 @@ class TemporalAlignmentJitter:
 
 
 @dataclass
+class EMGTimeChannelMask:
+    """Applies time masking and electrode channel masking to raw EMG.
+
+    Intended for tensors of shape (T, bands, channels), such as output from
+    ``ToTensor`` before spectrogram conversion.
+
+    Args:
+        n_time_masks: Maximum number of time masks to apply.
+        time_mask_param: Maximum width (timesteps) for each time mask.
+        n_channel_masks: Maximum number of channel masks to apply.
+        channel_mask_param: Maximum width (channels over flattened bands*channels)
+            for each channel mask.
+        stack_dim: Band dimension. (default: 1)
+        channel_dim: Electrode channel dimension. (default: 2)
+        mask_value: Value used for masked entries. (default: 0.0)
+    """
+
+    n_time_masks: int = 0
+    time_mask_param: int = 0
+    n_channel_masks: int = 0
+    channel_mask_param: int = 0
+    stack_dim: int = 1
+    channel_dim: int = 2
+    mask_value: float = 0.0
+
+    def __call__(self, tensor: torch.Tensor) -> torch.Tensor:
+        x = tensor.clone()
+        T = x.shape[0]
+
+        # Time masking: mask all channels over random time spans.
+        n_t_masks = np.random.randint(self.n_time_masks + 1)
+        for _ in range(n_t_masks):
+            width = np.random.randint(self.time_mask_param + 1)
+            if width <= 0 or width > T:
+                continue
+            start = np.random.randint(T - width + 1)
+            x[start : start + width] = self.mask_value
+
+        # Channel masking across flattened (bands * channels).
+        sdim = self.stack_dim % x.ndim
+        cdim = self.channel_dim % x.ndim
+        assert sdim != cdim
+        bands = x.shape[sdim]
+        channels = x.shape[cdim]
+        total_channels = bands * channels
+
+        n_c_masks = np.random.randint(self.n_channel_masks + 1)
+        for _ in range(n_c_masks):
+            width = np.random.randint(self.channel_mask_param + 1)
+            if width <= 0 or width > total_channels:
+                continue
+            start = np.random.randint(total_channels - width + 1)
+            flat_indices = np.arange(start, start + width)
+            for flat_idx in flat_indices:
+                band_idx = int(flat_idx // channels)
+                channel_idx = int(flat_idx % channels)
+                index = [slice(None)] * x.ndim
+                index[sdim] = band_idx
+                index[cdim] = channel_idx
+                x[tuple(index)] = self.mask_value
+
+        return x
+
+
+@dataclass
 class LogSpectrogram:
     """Creates log10-scaled spectrogram from an EMG signal. In the case of
     multi-channeled signal, the channels are treated independently.

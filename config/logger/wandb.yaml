@@ -1,0 +1,7 @@
+# @package _global_
+loggers:
+  - _target_: pytorch_lightning.loggers.WandbLogger
+    project: emg2qwerty
+    name: ${user}
+    save_dir: ${hydra:runtime.output_dir}
+    log_model: false
