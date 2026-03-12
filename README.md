@@ -105,6 +105,27 @@ python -m emg2qwerty.train \
   trainer.accelerator=gpu trainer.devices=1
 ```
 
+Additional architecture variants included for ablations:
+
+- `model=tds_conv_augmented_ctc`
+- `model=tds_lstm_ctc`
+- `model=tds_gru_ctc`
+- `model=tds_rnn_ctc`
+- `model=tds_lstm_transformer_ctc`
+
+Additional transform variants included for ablations:
+
+- `transforms=augmented_log_spectrogram`
+- `transforms=phase_randomized_log_spectrogram`
+
+Run a full sequential ablation sweep (train + eval per model):
+
+```shell
+python scripts/run_full_ablation.py --epochs 40 --accelerator gpu --devices 1 --num-workers 1 --eval-beam
+```
+
+By default, the ablation runner now uses `logger=wandb`.
+
 If you are using a Slurm cluster, include "cluster=slurm" override in the argument list of above commands to pick up `config/cluster/slurm.yaml`. This overrides the Hydra Launcher to use [Submitit plugin](https://hydra.cc/docs/plugins/submitit_launcher). Refer to Hydra documentation for the list of available launcher plugins if you are not using a Slurm cluster.
 
 ## Testing

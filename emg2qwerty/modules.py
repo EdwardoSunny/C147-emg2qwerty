@@ -280,6 +280,93 @@ class TDSConvEncoder(nn.Module):
         return self.tds_conv_blocks(inputs)  # (T, N, num_features)
 
 
+class TDSLSTMEncoder(nn.Module):
+    """LSTM encoder head on top of TDS features, projected back to input dim."""
+
+    def __init__(
+        self,
+        num_features: int,
+        lstm_hidden_size: int = 128,
+        num_lstm_layers: int = 2,
+        bidirectional: bool = True,
+    ) -> None:
+        super().__init__()
+        self.lstm = nn.LSTM(
+            input_size=num_features,
+            hidden_size=lstm_hidden_size,
+            num_layers=num_lstm_layers,
+            batch_first=False,
+            bidirectional=bidirectional,
+        )
+        out_features = lstm_hidden_size * (2 if bidirectional else 1)
+        self.fc_block = TDSFullyConnectedBlock(out_features)
+        self.out_layer = nn.Linear(out_features, num_features)
+
+    def forward(self, inputs: torch.Tensor) -> torch.Tensor:
+        with torch.backends.cudnn.flags(enabled=False):
+            x, _ = self.lstm(inputs.contiguous())
+        x = self.fc_block(x)
+        return self.out_layer(x)
+
+
+class TDSRNNEncoder(nn.Module):
+    """Vanilla RNN encoder head on top of TDS features."""
+
+    def __init__(
+        self,
+        num_features: int,
+        rnn_hidden_size: int = 128,
+        num_rnn_layers: int = 2,
+        bidirectional: bool = True,
+    ) -> None:
+        super().__init__()
+        self.rnn = nn.RNN(
+            input_size=num_features,
+            hidden_size=rnn_hidden_size,
+            num_layers=num_rnn_layers,
+            batch_first=False,
+            bidirectional=bidirectional,
+        )
+        out_features = rnn_hidden_size * (2 if bidirectional else 1)
+        self.fc_block = TDSFullyConnectedBlock(out_features)
+        self.out_layer = nn.Linear(out_features, num_features)
+
+    def forward(self, inputs: torch.Tensor) -> torch.Tensor:
+        with torch.backends.cudnn.flags(enabled=False):
+            x, _ = self.rnn(inputs.contiguous())
+        x = self.fc_block(x)
+        return self.out_layer(x)
+
+
+class TDSGRUEncoder(nn.Module):
+    """GRU encoder head on top of TDS features."""
+
+    def __init__(
+        self,
+        num_features: int,
+        gru_hidden_size: int = 128,
+        num_gru_layers: int = 2,
+        bidirectional: bool = False,
+    ) -> None:
+        super().__init__()
+        self.gru = nn.GRU(
+            input_size=num_features,
+            hidden_size=gru_hidden_size,
+            num_layers=num_gru_layers,
+            batch_first=False,
+            bidirectional=bidirectional,
+        )
+        out_features = gru_hidden_size * (2 if bidirectional else 1)
+        self.fc_block = TDSFullyConnectedBlock(out_features)
+        self.out_layer = nn.Linear(out_features, num_features)
+
+    def forward(self, inputs: torch.Tensor) -> torch.Tensor:
+        with torch.backends.cudnn.flags(enabled=False):
+            x, _ = self.gru(inputs.contiguous())
+        x = self.fc_block(x)
+        return self.out_layer(x)
+
+
 class ConvSubsampler1d(nn.Module):
     """1D convolutional frontend that downsamples temporal resolution.
 

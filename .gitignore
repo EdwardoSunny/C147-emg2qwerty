@@ -45,6 +45,14 @@ dmypy.json
 # Logs and checkpoints
 logs/
 lightning_logs/
+wandb/
+checkpoints/
+*.ckpt
+
+# Experiment outputs
+ablation_runs*/
+ablation_verify*/
+rename_check/
 
 # Data
 data

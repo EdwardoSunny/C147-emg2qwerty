@@ -1,0 +1,70 @@
+# @package _global_
+downsample:
+  _target_: emg2qwerty.transforms.Downsample
+  stride: 1
+  time_dim: 0
+
+to_tensor:
+  _target_: emg2qwerty.transforms.ToTensor
+  fields: [emg_left, emg_right]
+
+channel_dropout:
+  _target_: emg2qwerty.transforms.RandomChannelDropoutN
+  n: 4
+
+temporal_jitter:
+  _target_: emg2qwerty.transforms.TemporalAlignmentJitter
+  max_offset: 120
+
+amplitude_scaling:
+  _target_: emg2qwerty.transforms.AmplitudeScaling
+  min_scale: 0.8
+  max_scale: 1.2
+
+time_warping:
+  _target_: emg2qwerty.transforms.TimeWarping
+  warp_strength: 0.2
+
+band_rotation:
+  _target_: emg2qwerty.transforms.ForEach
+  transform:
+    _target_: emg2qwerty.transforms.RandomBandRotation
+    offsets: [-1, 0, 1]
+
+logspec:
+  _target_: emg2qwerty.transforms.LogSpectrogram
+  n_fft: 64
+  hop_length: 8
+
+logspec_with_phase_random:
+  _target_: emg2qwerty.transforms.LogSpectrogramWithPhaseRandomization
+  n_fft: 64
+  hop_length: 16
+
+spectrogram_augment:
+  _target_: emg2qwerty.transforms.SpectrogramAugment
+  noise_std: 0.1
+
+specaug:
+  _target_: emg2qwerty.transforms.SpecAugment
+  n_time_masks: 1
+  time_mask_param: 6
+  n_freq_masks: 1
+  freq_mask_param: 2
+
+transforms:
+  train:
+    - ${to_tensor}
+    - ${band_rotation}
+    - ${temporal_jitter}
+    - ${amplitude_scaling}
+    - ${time_warping}
+    - ${logspec}
+    - ${spectrogram_augment}
+    - ${specaug}
+
+  val:
+    - ${to_tensor}
+    - ${logspec}
+
+  test: ${transforms.val}

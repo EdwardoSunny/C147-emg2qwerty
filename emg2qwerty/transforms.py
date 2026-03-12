@@ -220,6 +220,121 @@ class EMGTimeChannelMask:
 
 
 @dataclass
+class RandomChannelDropoutN:
+    """Randomly masks exactly ``n`` EMG channels."""
+
+    n: int
+    fill_value: float = 0.0
+    channel_dim: int = -1
+
+    def __call__(self, tensor: torch.Tensor) -> torch.Tensor:
+        channel_dim = self.channel_dim % tensor.ndim
+        num_channels = tensor.shape[channel_dim]
+        if self.n <= 0:
+            return tensor
+        if self.n > num_channels:
+            raise ValueError(f"n ({self.n}) > num_channels ({num_channels})")
+
+        drop_indices = np.random.choice(num_channels, self.n, replace=False)
+        mask = torch.ones(num_channels, device=tensor.device, dtype=tensor.dtype)
+        mask[drop_indices] = 0
+        shape = [1] * tensor.ndim
+        shape[channel_dim] = num_channels
+        mask = mask.view(shape)
+        return tensor * mask + self.fill_value * (1 - mask)
+
+
+@dataclass
+class Downsample:
+    """Downsamples input along time dimension by fixed stride."""
+
+    stride: int = 2
+    time_dim: int = 0
+
+    def __call__(self, tensor: torch.Tensor) -> torch.Tensor:
+        if self.stride <= 1:
+            return tensor
+        tdim = self.time_dim % tensor.ndim
+        indices = torch.arange(0, tensor.shape[tdim], self.stride, device=tensor.device)
+        return tensor.index_select(tdim, indices)
+
+
+@dataclass
+class AmplitudeScaling:
+    """Randomly scales EMG amplitude by a sampled factor."""
+
+    min_scale: float = 0.8
+    max_scale: float = 1.2
+
+    def __call__(self, tensor: torch.Tensor) -> torch.Tensor:
+        scale = float(np.random.uniform(self.min_scale, self.max_scale))
+        return tensor * scale
+
+
+@dataclass
+class TimeWarping:
+    """Applies mild global time warping and resamples to original length."""
+
+    warp_strength: float = 0.2
+
+    def __call__(self, tensor: torch.Tensor) -> torch.Tensor:
+        T = tensor.shape[0]
+        if T <= 2 or self.warp_strength <= 0:
+            return tensor
+
+        warp_factor = float(
+            np.random.uniform(1 - self.warp_strength, 1 + self.warp_strength)
+        )
+        orig = np.linspace(0.0, 1.0, T)
+        warped = np.clip(orig * warp_factor, 0.0, 1.0)
+
+        flat = tensor.detach().cpu().numpy().reshape(T, -1)
+        warped_flat = np.empty_like(flat)
+        for i in range(flat.shape[1]):
+            warped_flat[:, i] = np.interp(orig, warped, flat[:, i])
+
+        warped_tensor = torch.from_numpy(warped_flat.reshape(tensor.shape))
+        return warped_tensor.to(device=tensor.device, dtype=tensor.dtype)
+
+
+@dataclass
+class LogSpectrogramWithPhaseRandomization:
+    """Log-spectrogram with randomized phase while keeping original magnitude."""
+
+    n_fft: int = 64
+    hop_length: int = 16
+
+    def __post_init__(self) -> None:
+        self.spectrogram = torchaudio.transforms.Spectrogram(
+            n_fft=self.n_fft,
+            hop_length=self.hop_length,
+            normalized=True,
+            center=False,
+            power=None,
+        )
+
+    def __call__(self, tensor: torch.Tensor) -> torch.Tensor:
+        x = tensor.movedim(0, -1)
+        spec = self.spectrogram(x)
+        random_phase = torch.rand_like(spec.real) * 2 * np.pi
+        spec_random = torch.abs(spec) * torch.exp(1j * random_phase)
+        logspec = torch.log10(torch.abs(spec_random) + 1e-6)
+        return logspec.movedim(-1, 0)
+
+
+@dataclass
+class SpectrogramAugment:
+    """Adds Gaussian frequency noise to a log spectrogram."""
+
+    noise_std: float = 0.1
+
+    def __call__(self, spec: torch.Tensor) -> torch.Tensor:
+        noise_shape = [1] * (spec.dim() - 1) + [spec.shape[-1]]
+        noise = torch.randn(noise_shape, device=spec.device, dtype=spec.dtype)
+        return spec + noise * self.noise_std
+
+
+@dataclass
 class LogSpectrogram:
     """Creates log10-scaled spectrogram from an EMG signal. In the case of
     multi-channeled signal, the channels are treated independently.
